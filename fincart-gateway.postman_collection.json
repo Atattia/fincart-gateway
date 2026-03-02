@@ -1,0 +1,194 @@
+{
+  "info": {
+    "name": "Fincart Gateway",
+    "_postman_id": "fincart-gateway-v1",
+    "description": "Resilient Event Orchestration Gateway — all requests auto-sign the body with HMAC-SHA256 via a pre-request script.",
+    "schema": "https://schema.getpostman.com/json/collection/v2.1.0/collection.json"
+  },
+  "variable": [
+    { "key": "baseUrl", "value": "http://localhost:3000", "type": "string" },
+    { "key": "hmacSecret", "value": "change-me-in-production", "type": "string" }
+  ],
+  "event": [
+    {
+      "listen": "prerequest",
+      "script": {
+        "type": "text/javascript",
+        "exec": [
+          "// Auto-sign every request in this collection.",
+          "// Override hmacSecret in the collection variables or an environment.",
+          "const secret = pm.collectionVariables.get('hmacSecret');",
+          "const rawBody = pm.request.body ? pm.request.body.raw : '';",
+          "if (rawBody) {",
+          "  const sig = CryptoJS.HmacSHA256(rawBody, secret).toString(CryptoJS.enc.Hex);",
+          "  pm.request.headers.upsert({ key: 'x-hmac-signature', value: sig });",
+          "}"
+        ]
+      }
+    }
+  ],
+  "item": [
+    {
+      "name": "1 · Valid event → 202",
+      "event": [
+        {
+          "listen": "test",
+          "script": {
+            "exec": [
+              "pm.test('Status is 202', () => pm.response.to.have.status(202));",
+              "pm.test('Body has status=accepted', () => {",
+              "  const json = pm.response.json();",
+              "  pm.expect(json.status).to.eql('accepted');",
+              "  pm.expect(json.eventId).to.eql('evt-manual-001');",
+              "});",
+              "pm.test('Response time < 150ms', () => pm.expect(pm.response.responseTime).to.be.below(150));"
+            ],
+            "type": "text/javascript"
+          }
+        }
+      ],
+      "request": {
+        "method": "POST",
+        "header": [{ "key": "Content-Type", "value": "application/json" }],
+        "body": {
+          "mode": "raw",
+          "raw": "{\n  \"eventId\": \"evt-manual-001\",\n  \"shipmentId\": \"SHIP-0001\",\n  \"type\": \"SHIPMENT_UPDATE\",\n  \"payload\": { \"note\": \"manual test\" }\n}",
+          "options": { "raw": { "language": "json" } }
+        },
+        "url": { "raw": "{{baseUrl}}/events", "host": ["{{baseUrl}}"], "path": ["events"] }
+      }
+    },
+    {
+      "name": "2 · Missing HMAC header → 401",
+      "event": [
+        {
+          "listen": "prerequest",
+          "script": {
+            "exec": [
+              "// Override collection pre-request — send NO signature header",
+              "pm.request.headers.remove('x-hmac-signature');"
+            ],
+            "type": "text/javascript"
+          }
+        },
+        {
+          "listen": "test",
+          "script": {
+            "exec": [
+              "pm.test('Status is 401', () => pm.response.to.have.status(401));",
+              "pm.test('Error message present', () => {",
+              "  const json = pm.response.json();",
+              "  pm.expect(json.message).to.include('Missing');",
+              "});"
+            ],
+            "type": "text/javascript"
+          }
+        }
+      ],
+      "request": {
+        "method": "POST",
+        "header": [{ "key": "Content-Type", "value": "application/json" }],
+        "body": {
+          "mode": "raw",
+          "raw": "{\n  \"eventId\": \"evt-no-sig\",\n  \"shipmentId\": \"SHIP-0001\",\n  \"type\": \"SHIPMENT_UPDATE\",\n  \"payload\": {}\n}",
+          "options": { "raw": { "language": "json" } }
+        },
+        "url": { "raw": "{{baseUrl}}/events", "host": ["{{baseUrl}}"], "path": ["events"] }
+      }
+    },
+    {
+      "name": "3 · Wrong HMAC signature → 401",
+      "event": [
+        {
+          "listen": "prerequest",
+          "script": {
+            "exec": [
+              "// Override with a deliberately wrong signature",
+              "pm.request.headers.upsert({ key: 'x-hmac-signature', value: 'deadbeefdeadbeefdeadbeefdeadbeefdeadbeefdeadbeefdeadbeefdeadbeef' });"
+            ],
+            "type": "text/javascript"
+          }
+        },
+        {
+          "listen": "test",
+          "script": {
+            "exec": [
+              "pm.test('Status is 401', () => pm.response.to.have.status(401));",
+              "pm.test('Error message present', () => {",
+              "  const json = pm.response.json();",
+              "  pm.expect(json.message).to.include('Invalid');",
+              "});"
+            ],
+            "type": "text/javascript"
+          }
+        }
+      ],
+      "request": {
+        "method": "POST",
+        "header": [{ "key": "Content-Type", "value": "application/json" }],
+        "body": {
+          "mode": "raw",
+          "raw": "{\n  \"eventId\": \"evt-bad-sig\",\n  \"shipmentId\": \"SHIP-0001\",\n  \"type\": \"SHIPMENT_UPDATE\",\n  \"payload\": {}\n}",
+          "options": { "raw": { "language": "json" } }
+        },
+        "url": { "raw": "{{baseUrl}}/events", "host": ["{{baseUrl}}"], "path": ["events"] }
+      }
+    },
+    {
+      "name": "4 · Duplicate eventId → 202 (idempotency)",
+      "event": [
+        {
+          "listen": "test",
+          "script": {
+            "exec": [
+              "// Gateway always ACKs — worker deduplicates in the background",
+              "pm.test('Status is 202', () => pm.response.to.have.status(202));",
+              "pm.test('Body has status=accepted', () => {",
+              "  pm.expect(pm.response.json().status).to.eql('accepted');",
+              "});",
+              "pm.test('Response time < 150ms', () => pm.expect(pm.response.responseTime).to.be.below(150));"
+            ],
+            "type": "text/javascript"
+          }
+        }
+      ],
+      "request": {
+        "method": "POST",
+        "header": [{ "key": "Content-Type", "value": "application/json" }],
+        "body": {
+          "mode": "raw",
+          "raw": "{\n  \"eventId\": \"evt-manual-001\",\n  \"shipmentId\": \"SHIP-0001\",\n  \"type\": \"SHIPMENT_UPDATE\",\n  \"payload\": { \"note\": \"duplicate — same eventId as request 1\" }\n}",
+          "options": { "raw": { "language": "json" } }
+        },
+        "url": { "raw": "{{baseUrl}}/events", "host": ["{{baseUrl}}"], "path": ["events"] }
+      }
+    },
+    {
+      "name": "5 · Unknown shipmentId → 202 (triggers DLQ path)",
+      "event": [
+        {
+          "listen": "test",
+          "script": {
+            "exec": [
+              "// Gateway ACKs immediately; worker will fail 5× then land in DLQ",
+              "pm.test('Status is 202', () => pm.response.to.have.status(202));",
+              "pm.test('Response time < 150ms', () => pm.expect(pm.response.responseTime).to.be.below(150));",
+              "pm.test('Note: check worker logs for DLQ after ~30s', () => pm.expect(true).to.be.true);"
+            ],
+            "type": "text/javascript"
+          }
+        }
+      ],
+      "request": {
+        "method": "POST",
+        "header": [{ "key": "Content-Type", "value": "application/json" }],
+        "body": {
+          "mode": "raw",
+          "raw": "{\n  \"eventId\": \"evt-dlq-001\",\n  \"shipmentId\": \"SHIP-XXXX\",\n  \"type\": \"SHIPMENT_UPDATE\",\n  \"payload\": {}\n}",
+          "options": { "raw": { "language": "json" } }
+        },
+        "url": { "raw": "{{baseUrl}}/events", "host": ["{{baseUrl}}"], "path": ["events"] }
+      }
+    }
+  ]
+}
